@@ -15,17 +15,25 @@ void bprint(int line, const char *fmt, Args... args) {
   screen::print(E_TEXT_MEDIUM, line, fmt, args...);
 }
 
+MotorGroup lift({15, -1}, MotorGears::green, MotorUnits::degrees);
+Motor rollers(14, MotorGears::green, MotorUnits::degrees);
+Motor eoat(4, MotorGears::green, MotorUnits::degrees);
+
+const double LIFT_BOTTOM = 10;
+const double LIFT_TOP = 1800;
+
+const double EOAT_START = 0;
+const double EOAT_END = 90 * 5;
+
 // main gears 36 teeth, large is 48, small is 12.
 
 // left motor group
-MotorGroup right_motor_group({-8, -9, -10}, MotorGears::blue);
+MotorGroup right_motor_group({-9, -8}, MotorGears::blue);
 // right motor group
-MotorGroup left_motor_group({17, 19, 18}, MotorGears::blue);
+MotorGroup left_motor_group({16, 17}, MotorGears::blue);
 
-// blue motors only, used for odometry (the 5.5W motors spin at a different
-// speed)
-MotorGroup right_odom_motors({-8, -10}, MotorGears::blue);
-MotorGroup left_odom_motors({18, 17}, MotorGears::blue);
+MotorGroup right_odom_motors({-9, -8}, MotorGears::blue);
+MotorGroup left_odom_motors({16, 17}, MotorGears::blue);
 
 // controller
 Controller controller(E_CONTROLLER_MASTER);
@@ -37,11 +45,11 @@ lemlib::Drivetrain
                10,                         // 10 inch track width
                lemlib::Omniwheel::NEW_325, // using new 3.25" omnis
                450,                        // drivetrain rpm is 450
-               2                           // horizontal drift is 2 (for now)
+               8 // horizontal drift is 8 (for traction wheels)
     );
 
 // imu
-Imu imu(13);
+// Imu imu(13);
 
 // tracking wheels built from the blue drive motors
 lemlib::TrackingWheel left_tracking_wheel(&left_odom_motors,
@@ -104,16 +112,30 @@ lemlib::Chassis chassis(drivetrain, lateral_controller, angular_controller,
 
 // initialize function. Runs on program startup
 void initialize() {
-  bprint(5, "version 2");
+  bprint(5, "version 3");
   printf("On\n");
   chassis.calibrate(); // calibrate sensors
   // print position to brain screen
+
+  // zero everything (lift MUST be all the way down when the program starts)
+  lift.tare_position_all();
+  eoat.tare_position();
+
+  // hold down motors!!
+  lift.set_brake_mode_all(MotorBrake::brake);
+  rollers.set_brake_mode(MotorBrake::brake);
+  eoat.set_brake_mode(MotorBrake::hold);
+
   Task screen_task([&]() {
     while (true) {
       // print robot location to the brain screen
       bprint(0, "X: %8.2f", chassis.getPose().x);         // x
       bprint(1, "Y: %8.2f", chassis.getPose().y);         // y
       bprint(2, "Theta: %8.2f", chassis.getPose().theta); // heading
+
+      bprint(3, "Lift: %8.2f", lift.get_position());
+      bprint(4, "EOAT: %8.2f", eoat.get_position());
+
       // delay to save resources
       delay(20);
     }
@@ -122,6 +144,10 @@ void initialize() {
 
 void opcontrol() {
   // loop forever
+
+  bool eoat_rotated = false; // eoat down
+  bool lift_rezeroing = false;
+
   while (true) {
     // get left y and right x positions
     int leftY = controller.get_analog(E_CONTROLLER_ANALOG_LEFT_Y);
@@ -129,6 +155,71 @@ void opcontrol() {
 
     // move the robot
     chassis.arcade(leftY, rightX);
+
+    double lift_pos = lift.get_position();
+
+    // down arrow, emergency re-zero
+    if (controller.get_digital(E_CONTROLLER_DIGITAL_DOWN)) {
+      lift.move(-40);
+      lift_rezeroing = true;
+    } else {
+      if (lift_rezeroing) {
+        // driver just let go at the bottom -> this is the new zero
+        lift.tare_position();
+        lift_pos = 0;
+        lift_rezeroing = false;
+      }
+
+      // R1 up
+      if (controller.get_digital(E_CONTROLLER_DIGITAL_R1) &&
+          lift_pos < LIFT_TOP) {
+        lift.move(127);
+        if (lift_pos > LIFT_TOP - 270) {
+          // raise lift smoothly
+          lift.move(95);
+        } else {
+          lift.move(127);
+        }
+        // R2 down
+      } else if (controller.get_digital(E_CONTROLLER_DIGITAL_R2) &&
+                 lift_pos > LIFT_BOTTOM) {
+        if (lift_pos < LIFT_BOTTOM + 360) {
+          // drop lift smoothly
+          lift.move(-45);
+        } else {
+          lift.move(-80);
+        }
+      } else {
+        lift.brake(); // holds position
+      }
+    }
+
+    if ((controller.get_digital(E_CONTROLLER_DIGITAL_R1) &&
+         lift_pos >= LIFT_TOP) ||
+        (controller.get_digital(E_CONTROLLER_DIGITAL_R2) &&
+         lift_pos <= LIFT_BOTTOM)) {
+      controller.rumble("-");
+    }
+
+    // L1 in, L2 out
+    if (controller.get_digital(E_CONTROLLER_DIGITAL_L1)) {
+      rollers.move(127);
+    } else if (controller.get_digital(E_CONTROLLER_DIGITAL_L2)) {
+      rollers.move(-127);
+    } else {
+      rollers.brake();
+    }
+
+    // end effector, X
+    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_X)) {
+      eoat_rotated = !eoat_rotated;
+      if (eoat_rotated) {
+        eoat.move_absolute(EOAT_END, 100);
+      } else {
+        eoat.move_absolute(EOAT_START, 100);
+      }
+      controller.rumble(".");
+    }
 
     // delay to save resources
     delay(25);
