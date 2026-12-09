@@ -1,12 +1,18 @@
 #include "main.h"
 #include "lemlib/api.hpp"
 #include "lemlib/chassis/trackingWheel.hpp"
+#include "pros/abstract_motor.hpp"
+#include "pros/rtos.h"
+#include "robot.hpp"
 #include <cstdio>
 
 // extern "C" void display_initialize(void);
 // auto keep_display = &display_initialize;
 
 using namespace pros;
+
+bool leftside = false;
+bool eoat_rotated = false; // eoat down
 
 // Prints to the brain screen like printf, but with a line number first.
 // Example: bprint(0, "X: %8.2f", x);
@@ -15,15 +21,12 @@ void bprint(int line, const char *fmt, Args... args) {
   screen::print(E_TEXT_MEDIUM, line, fmt, args...);
 }
 
-MotorGroup lift({15, -1}, MotorGears::green, MotorUnits::degrees);
+// MotorGroup lift({15, -1}, MotorGears::green, MotorUnits::degrees);
+
+Motor lift_l(15, MotorGears::green, MotorUnits::degrees);
+Motor lift_r(-1, MotorGears::green, MotorUnits::degrees);
 Motor rollers(14, MotorGears::green, MotorUnits::degrees);
 Motor eoat(4, MotorGears::green, MotorUnits::degrees);
-
-const double LIFT_BOTTOM = 10;
-const double LIFT_TOP = 1800;
-
-const double EOAT_START = 0;
-const double EOAT_END = 90 * 5;
 
 // main gears 36 teeth, large is 48, small is 12.
 
@@ -118,11 +121,15 @@ void initialize() {
   // print position to brain screen
 
   // zero everything (lift MUST be all the way down when the program starts)
-  lift.tare_position_all();
+  lift_l.tare_position();
+  lift_r.tare_position();
+  // lift.tare_position_all();
   eoat.tare_position();
 
   // hold down motors!!
-  lift.set_brake_mode_all(MotorBrake::brake);
+  lift_l.set_brake_mode_all(MotorBrake::brake);
+  lift_r.set_brake_mode_all(MotorBrake::brake);
+  // lift.set_brake_mode_all(MotorBrake::brake);
   rollers.set_brake_mode(MotorBrake::brake);
   eoat.set_brake_mode(MotorBrake::hold);
 
@@ -133,8 +140,16 @@ void initialize() {
       bprint(1, "Y: %8.2f", chassis.getPose().y);         // y
       bprint(2, "Theta: %8.2f", chassis.getPose().theta); // heading
 
-      bprint(3, "Lift: %8.2f", lift.get_position());
+      bprint(3, "Lift L: %8.2f", lift_l.get_position());
+      bprint(3, "Lift R: %8.2f", lift_r.get_position());
+      // bprint(3, "Lift: %8.2f", lift.get_position());
+
       bprint(4, "EOAT: %8.2f", eoat.get_position());
+
+      // bprint(3, "L: %6.0f R: %6.0f", lift.get_position(0),
+      //        lift.get_position(1));
+      // bprint(6, "Temp L: %3.0f R: %3.0f", lift.get_temperature(0),
+      //        lift.get_temperature(1));
 
       // delay to save resources
       delay(20);
@@ -142,55 +157,135 @@ void initialize() {
   });
 }
 
+// smooth out the drivetrain by stepping each movement
+int slew(int target, int current, int step) {
+  if (target > current + step)
+    return current + step;
+  if (target < current - step)
+    return current - step;
+  return target;
+}
+
+int lift_speed = 0;
+
+void move_lift(double degrees) {
+  float add = 0;
+  if (degrees == 0)
+    return;
+  lift_speed = slew(degrees, lift_speed, 10);
+  if (degrees > 0) {
+    lift_l.move(fmax(5, lift_speed));
+    lift_r.move(fmax(5, lift_speed) - add);
+  } else {
+    lift_l.move(fmin(-5, lift_speed));
+    lift_r.move(fmin(-5, lift_speed) + add);
+  }
+}
+
+bool any_button_pressed() {
+  for (int b = E_CONTROLLER_DIGITAL_L1; b <= E_CONTROLLER_DIGITAL_A; b++) {
+    if (controller.get_digital((controller_digital_e_t)b)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void opcontrol() {
   // loop forever
 
-  bool eoat_rotated = false; // eoat down
   bool lift_rezeroing = false;
+  int throttle = 0;
+  int turn = 0;
+  bool lift_pressed = false;
+  bool something_pressed = false;
 
   while (true) {
     // get left y and right x positions
     int leftY = controller.get_analog(E_CONTROLLER_ANALOG_LEFT_Y);
     int rightX = controller.get_analog(E_CONTROLLER_ANALOG_RIGHT_X);
 
-    // move the robot
-    chassis.arcade(leftY, rightX);
+    // move
+    throttle = slew(leftY, throttle, 15);
+    turn = slew(rightX, turn, 15);
+    chassis.arcade(throttle, turn);
 
-    double lift_pos = lift.get_position();
+    // double lift_pos = lift.get_position();
+    double lift_pos = (lift_l.get_position() + lift_r.get_position()) / 2;
+    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_LEFT) &&
+        !something_pressed) {
+      leftside = true;
+      controller.rumble("-");
+      controller.print(0, 0, "Auton: LEFT ");
+    }
+    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_RIGHT) &&
+        !something_pressed) {
+      leftside = false;
+      controller.rumble("..");
+      controller.print(0, 0, "Auton: RIGHT");
+    }
+    if (any_button_pressed() && !something_pressed) {
+      something_pressed = true;
+    }
 
     // down arrow, emergency re-zero
     if (controller.get_digital(E_CONTROLLER_DIGITAL_DOWN)) {
-      lift.move(-40);
+      move_lift(-40);
+      // lift.move(-37);
       lift_rezeroing = true;
     } else {
       if (lift_rezeroing) {
         // driver just let go at the bottom -> this is the new zero
-        lift.tare_position();
+        // lift.tare_position_all();
+        lift_l.tare_position();
+        lift_r.tare_position();
         lift_pos = 0;
         lift_rezeroing = false;
+      }
+
+      if (controller.get_digital(E_CONTROLLER_DIGITAL_R1) ||
+          controller.get_digital(E_CONTROLLER_DIGITAL_R2)) {
+        if (!lift_pressed) {
+          lift_pressed = true;
+          lift_speed = 0;
+        }
+
+      } else {
+        lift_pressed = false;
       }
 
       // R1 up
       if (controller.get_digital(E_CONTROLLER_DIGITAL_R1) &&
           lift_pos < LIFT_TOP) {
-        lift.move(127);
+        if (lift_pos <= LIFT_BOTTOM + 5 && !eoat_rotated) {
+          eoat.move_absolute(EOAT_END, 100);
+          eoat_rotated = true;
+        }
+        // lift.move(125);
         if (lift_pos > LIFT_TOP - 270) {
           // raise lift smoothly
-          lift.move(95);
+          move_lift(95);
+          // lift.move(90);
         } else {
-          lift.move(127);
+          move_lift(127);
+          // lift.move(121);
         }
         // R2 down
       } else if (controller.get_digital(E_CONTROLLER_DIGITAL_R2) &&
                  lift_pos > LIFT_BOTTOM) {
-        if (lift_pos < LIFT_BOTTOM + 360) {
+        if (lift_pos < LIFT_BOTTOM + 360 || lift_pos > LIFT_TOP - 360) {
           // drop lift smoothly
-          lift.move(-45);
+          move_lift(-45);
+          // lift.move(-42);
+
         } else {
-          lift.move(-80);
+          move_lift(-55);
+          // lift.move(-72);
         }
       } else {
-        lift.brake(); // holds position
+        lift_l.brake(); // holds position
+        lift_r.brake();
+        // lift.brake();
       }
     }
 
@@ -224,4 +319,29 @@ void opcontrol() {
     // delay to save resources
     delay(25);
   }
+}
+
+void autonomous() {
+  int side;
+  // lift.move(95);
+  pros::delay(400);
+  // lift.move(0);
+  if (leftside) {
+    chassis.tank(31, 30, true); // forward (left, right speed out of 127)
+  } else {
+    chassis.tank(30, 31, true);
+  }
+
+  eoat.move_absolute(EOAT_END, 100);
+  eoat_rotated = true;
+  pros::delay(4200);
+  chassis.tank(0, 0, true); // stop
+  pros::delay(200);
+  chassis.tank(-10, -10, true);
+  // lift.move(-50);
+  pros::delay(250);
+  // lift.move(0);
+  rollers.move(-30);
+  pros::delay(1000);
+  rollers.move(0);
 }
