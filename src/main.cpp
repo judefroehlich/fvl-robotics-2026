@@ -193,12 +193,10 @@ bool any_button_pressed() {
 }
 
 void opcontrol() {
-  bool rollers_busy = false;
-  int matchloading = 0;
-  int roller_time = 0;
-  bool rolling_matchload = false;
-  bool outtake = false;
+  std::string roller_state = "reg";
+  std::string eoat_state = "reg";
   float desire_roller_pos = 0;
+  int matchloading = 0;
   // loop forever
 
   bool lift_rezeroing = false;
@@ -256,7 +254,6 @@ void opcontrol() {
           lift_pressed = true;
           lift_speed = 0;
         }
-
       } else {
         lift_pressed = false;
       }
@@ -284,7 +281,6 @@ void opcontrol() {
           // drop lift smoothly
           move_lift(-45);
           // lift.move(-42);
-
         } else {
           move_lift(-55);
           // lift.move(-72);
@@ -305,36 +301,40 @@ void opcontrol() {
 
     // L1 in, L2 out
     if (controller.get_digital(E_CONTROLLER_DIGITAL_L1)) {
-      rollers.move(127);
-      outtake = false;
+      if (roller_state == "reg") {
+        rollers.move(127);
+      }
     } else if (controller.get_digital(E_CONTROLLER_DIGITAL_L2)) {
-      desire_roller_pos = rollers.get_position() - 360 * 2;
-      outtake = true;
-      rollers_busy = true;
-    } else if (outtake) {
+      if (roller_state == "reg") {
+        desire_roller_pos = rollers.get_position() - 360 * 2;
+        roller_state = "outtake";
+      }
+    } else {
+      if (roller_state == "reg") {
+        rollers.brake();
+      }
+    }
+    if (roller_state == "outtake") {
       if (rollers.get_position() < desire_roller_pos) {
-        outtake = false;
+        roller_state = "reg";
         desire_roller_pos = 0;
         pros::Task delay_eoat([] {
           eoat.move_absolute(EOAT_END + 160, 100);
           pros::delay(1800);
           eoat.move_absolute(EOAT_END, 100);
         });
-
       } else {
 
         rollers.move(-40);
-      }
-
-    } else {
-      if (!rolling_matchload && !outtake) {
-        rollers.brake();
       }
     }
 
     // end effector, X
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_X) &&
-        matchloading == 0) {
+        matchloading != 2) {
+      matchloading = 0;
+      rollers.move(0);
+      roller_state = "reg";
       eoat_rotated = !eoat_rotated;
       if (eoat_rotated) {
         eoat.move_absolute(EOAT_END, 100);
@@ -347,24 +347,24 @@ void opcontrol() {
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_A)) {
       if (matchloading == 0) {
         matchloading = 1;
+        roller_state = "matchload";
         eoat.move_absolute(EOAT_END + 80, 100);
+        controller.rumble(".");
       } else if (matchloading == 1) {
-        matchloading = 0;
-        rolling_matchload = true;
-        roller_time = 0;
+        matchloading = 2;
         rollers.move(70);
         eoat.move_absolute(EOAT_END - 160, 100);
-      }
-    }
-    if (rolling_matchload) {
-      roller_time += 25;
-      rollers.move(70 + (70 * roller_time / 2000));
-      if (roller_time > 1200) {
-        roller_time = 0;
-        rolling_matchload = false;
-        rollers.move(0);
-        eoat.move_absolute(EOAT_END, 100);
-        eoat_rotated = true;
+        pros::Task delay_eoat([&roller_state, &matchloading] {
+          pros::delay(1200);
+          rollers.move(20);
+          eoat.move_absolute(EOAT_END, 100);
+          pros::delay(200);
+          rollers.move(0);
+          controller.rumble("-");
+          roller_state = "reg";
+          matchloading = 0;
+          eoat_rotated = true;
+        });
       }
     }
 
