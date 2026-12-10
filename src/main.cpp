@@ -3,6 +3,7 @@
 #include "lemlib/chassis/trackingWheel.hpp"
 #include "pros/abstract_motor.hpp"
 #include "pros/rtos.h"
+#include "pros/rtos.hpp"
 #include "robot.hpp"
 #include <cstdio>
 
@@ -192,6 +193,12 @@ bool any_button_pressed() {
 }
 
 void opcontrol() {
+  bool rollers_busy = false;
+  int matchloading = 0;
+  int roller_time = 0;
+  bool rolling_matchload = false;
+  bool outtake = false;
+  float desire_roller_pos = 0;
   // loop forever
 
   bool lift_rezeroing = false;
@@ -299,14 +306,35 @@ void opcontrol() {
     // L1 in, L2 out
     if (controller.get_digital(E_CONTROLLER_DIGITAL_L1)) {
       rollers.move(127);
+      outtake = false;
     } else if (controller.get_digital(E_CONTROLLER_DIGITAL_L2)) {
-      rollers.move(-127);
+      desire_roller_pos = rollers.get_position() - 360 * 2;
+      outtake = true;
+      rollers_busy = true;
+    } else if (outtake) {
+      if (rollers.get_position() < desire_roller_pos) {
+        outtake = false;
+        desire_roller_pos = 0;
+        pros::Task delay_eoat([] {
+          eoat.move_absolute(EOAT_END + 160, 100);
+          pros::delay(1800);
+          eoat.move_absolute(EOAT_END, 100);
+        });
+
+      } else {
+
+        rollers.move(-40);
+      }
+
     } else {
-      rollers.brake();
+      if (!rolling_matchload && !outtake) {
+        rollers.brake();
+      }
     }
 
     // end effector, X
-    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_X)) {
+    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_X) &&
+        matchloading == 0) {
       eoat_rotated = !eoat_rotated;
       if (eoat_rotated) {
         eoat.move_absolute(EOAT_END, 100);
@@ -314,6 +342,30 @@ void opcontrol() {
         eoat.move_absolute(EOAT_START, 100);
       }
       controller.rumble(".");
+    }
+
+    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_A)) {
+      if (matchloading == 0) {
+        matchloading = 1;
+        eoat.move_absolute(EOAT_END + 80, 100);
+      } else if (matchloading == 1) {
+        matchloading = 0;
+        rolling_matchload = true;
+        roller_time = 0;
+        rollers.move(70);
+        eoat.move_absolute(EOAT_END - 160, 100);
+      }
+    }
+    if (rolling_matchload) {
+      roller_time += 25;
+      rollers.move(70 + (70 * roller_time / 2000));
+      if (roller_time > 1200) {
+        roller_time = 0;
+        rolling_matchload = false;
+        rollers.move(0);
+        eoat.move_absolute(EOAT_END, 100);
+        eoat_rotated = true;
+      }
     }
 
     // delay to save resources
