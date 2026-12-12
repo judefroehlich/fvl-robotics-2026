@@ -5,6 +5,7 @@
 #include "pros/rtos.h"
 #include "pros/rtos.hpp"
 #include "robot.hpp"
+#include <cmath>
 #include <cstdio>
 
 // extern "C" void display_initialize(void);
@@ -12,7 +13,7 @@
 
 using namespace pros;
 
-bool leftside = false;
+bool leftside = true;
 bool eoat_rotated = false; // eoat down
 
 // Prints to the brain screen like printf, but with a line number first.
@@ -120,6 +121,7 @@ void initialize() {
   bprint(5, "version 3");
   printf("On\n");
   chassis.calibrate(); // calibrate sensors
+  controller.rumble(".");
   // print position to brain screen
 
   // zero everything (lift MUST be all the way down when the program starts)
@@ -148,6 +150,12 @@ void initialize() {
 
       bprint(4, "EOAT: %8.2f", eoat.get_position());
 
+      bprint(6, "Batt: %3.0f%%", pros::battery::get_capacity());
+      bprint(7, "Temp L: %3.0f %3.0f R: %3.0f %3.0f",
+             left_motor_group.get_temperature(0),
+             left_motor_group.get_temperature(1),
+             right_motor_group.get_temperature(0),
+             right_motor_group.get_temperature(1));
       // bprint(3, "L: %6.0f R: %6.0f", lift.get_position(0),
       //        lift.get_position(1));
       // bprint(6, "Temp L: %3.0f R: %3.0f", lift.get_temperature(0),
@@ -212,13 +220,41 @@ void opcontrol() {
 
   while (true) {
     // get left y and right x positions
-    int leftY = controller.get_analog(E_CONTROLLER_ANALOG_LEFT_Y);
-    int rightX = controller.get_analog(E_CONTROLLER_ANALOG_RIGHT_X) * 1.1;
+    int leftY = controller.get_analog(E_CONTROLLER_ANALOG_LEFT_Y) * 0.9;
+    int rightX = controller.get_analog(E_CONTROLLER_ANALOG_RIGHT_X) * 1;
 
     // move
-    throttle = slew(leftY * dt_dir, throttle, 15);
-    turn = slew(rightX, turn, 15);
-    chassis.arcade(throttle, turn);
+
+    throttle = slew(leftY * dt_dir, throttle, 40);
+    float t = throttle_curve.curve(throttle);
+    turn = rightX;
+    float c = steer_curve.curve(turn) * 0.9;
+    if (c == 0 && t == 0) {
+      left_motor_group.brake();
+      right_motor_group.brake();
+    } else {
+      float left = t + c;
+      float right = t - c;
+
+      if (fabsf(left) > 127) {
+        if (left > 127) {
+          left = 127;
+        } else {
+          left = -127;
+        }
+      }
+      if (fabsf(right) > 127) {
+        if (right > 127) {
+          right = 127;
+        } else {
+          right = -127;
+        }
+      }
+      right = right * 600 / 127;
+      left = left * 600 / 127;
+      right_motor_group.move_velocity(right);
+      left_motor_group.move_velocity(left);
+    }
 
     // double lift_pos = lift.get_position();
     double lift_pos = (lift_l.get_position() + lift_r.get_position()) / 2;
@@ -270,10 +306,16 @@ void opcontrol() {
           eoat.move_absolute(EOAT_END, 100);
           eoat_rotated = true;
         }
+        if (intaking) {
+          intaking = false;
+          roller_state = "reg";
+          rollers.move(0);
+          intake.move(0);
+        }
         // lift.move(125);
         if (lift_pos > LIFT_TOP - 270) {
           // raise lift smoothly
-          move_lift(95);
+          move_lift(110);
           // lift.move(90);
         } else {
           move_lift(127);
@@ -287,7 +329,7 @@ void opcontrol() {
           move_lift(-45);
           // lift.move(-42);
         } else {
-          move_lift(-55);
+          move_lift(-75);
           // lift.move(-72);
         }
       } else {
@@ -342,6 +384,12 @@ void opcontrol() {
       roller_state = "reg";
       eoat_rotated = !eoat_rotated;
       if (eoat_rotated) {
+        if (intaking) {
+          intaking = false;
+          roller_state = "reg";
+          rollers.move(0);
+          intake.move(0);
+        }
         eoat.move_absolute(EOAT_END, 100);
       } else {
         eoat.move_absolute(EOAT_START, 100);
@@ -357,7 +405,12 @@ void opcontrol() {
         rollers.move(0);
         intake.move(0);
       } else {
-        if (lift_pos < LIFT_BOTTOM + 50 && !eoat_rotated) {
+        if (std::isinf(lift_r.get_position())) {
+          intaking = true;
+          roller_state = "intake";
+          eoat.move_absolute(EOAT_START, 100);
+          eoat_rotated = false;
+        } else if (lift_pos < LIFT_BOTTOM + 50 && !eoat_rotated) {
           intaking = true;
           roller_state = "intake";
         } else if (eoat_rotated) {
@@ -416,6 +469,12 @@ void opcontrol() {
         dt_dir = 1;
       }
     }
+    if (left_motor_group.get_temperature(0) > 53 ||
+        left_motor_group.get_temperature(1) > 53 ||
+        right_motor_group.get_temperature(0) > 53 ||
+        right_motor_group.get_temperature(1) > 53) {
+      controller.rumble(".");
+    }
 
     // delay to save resources
     delay(25);
@@ -423,26 +482,39 @@ void opcontrol() {
 }
 
 void autonomous() {
-  int side;
-  // lift.move(95);
-  pros::delay(400);
-  // lift.move(0);
-  if (leftside) {
-    chassis.tank(31, 30, true); // forward (left, right speed out of 127)
-  } else {
-    chassis.tank(30, 31, true);
-  }
 
+  // lift.move(95);
+  chassis.setPose(0, 0, 0);
+  pros::delay(400);
   eoat.move_absolute(EOAT_END, 100);
   eoat_rotated = true;
-  pros::delay(4200);
-  chassis.tank(0, 0, true); // stop
-  pros::delay(200);
-  chassis.tank(-10, -10, true);
-  // lift.move(-50);
-  pros::delay(250);
+  chassis.moveToPoint(0, 18, 2000, {.maxSpeed = 60});
+  chassis.waitUntilDone();
   // lift.move(0);
+  if (leftside) {
+    chassis.turnToHeading(-90, 1500, {.maxSpeed = 60});
+    chassis.waitUntilDone();
+    chassis.moveToPoint(30, 18, 2000, {.maxSpeed = 60});
+    chassis.waitUntilDone();
+  } else {
+    chassis.turnToHeading(90, 1500, {.maxSpeed = 60});
+    chassis.waitUntilDone();
+    chassis.moveToPoint(-30, 18, 2000, {.maxSpeed = 60});
+    chassis.waitUntilDone();
+  }
+
   rollers.move(-30);
   pros::delay(1000);
   rollers.move(0);
+  move_lift(360);
+  pros::delay(400);
+
+  if (leftside) {
+    chassis.moveToPoint(15, 18, 2000);
+    chassis.waitUntilDone();
+  } else {
+    chassis.moveToPoint(15, 18, 2000);
+    chassis.waitUntilDone();
+  }
+  move_lift(-360);
 }
