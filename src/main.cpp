@@ -215,6 +215,7 @@ void opcontrol() {
   bool something_pressed = false;
   bool intaking = false;
   bool outtaking = false;
+  bool eoat_down_on_lift_down = false;
 
   int dt_dir = 1;
 
@@ -312,8 +313,12 @@ void opcontrol() {
           rollers.move(0);
           intake.move(0);
         }
+        if (lift_pos > LIFT_BOTTOM + 400) {
+          eoat_down_on_lift_down = true;
+        }
+
         // lift.move(125);
-        if (lift_pos > LIFT_TOP - 270) {
+        if (lift_pos > LIFT_TOP - 270 || lift_pos < LIFT_BOTTOM + 270) {
           // raise lift smoothly
           move_lift(110);
           // lift.move(90);
@@ -326,10 +331,10 @@ void opcontrol() {
                  lift_pos > LIFT_BOTTOM) {
         if (lift_pos < LIFT_BOTTOM + 360 || lift_pos > LIFT_TOP - 360) {
           // drop lift smoothly
-          move_lift(-45);
+          move_lift(-55);
           // lift.move(-42);
         } else {
-          move_lift(-75);
+          move_lift(-95);
           // lift.move(-72);
         }
       } else {
@@ -344,14 +349,19 @@ void opcontrol() {
         (controller.get_digital(E_CONTROLLER_DIGITAL_R2) &&
          lift_pos <= LIFT_BOTTOM)) {
       controller.rumble("-");
+      if (controller.get_digital(E_CONTROLLER_DIGITAL_R2) &&
+          lift_pos <= LIFT_BOTTOM && eoat_down_on_lift_down) {
+        // eoat.move_absolute(EOAT_START, 100);
+        // eoat_rotated = false;
+      }
     }
 
-    // L1 in, L2 out
-    if (controller.get_digital(E_CONTROLLER_DIGITAL_L1)) {
+    // L1 out, L2 in
+    if (controller.get_digital(E_CONTROLLER_DIGITAL_L2)) {
       if (roller_state == "reg") {
         rollers.move(127);
       }
-    } else if (controller.get_digital(E_CONTROLLER_DIGITAL_L2)) {
+    } else if (controller.get_digital(E_CONTROLLER_DIGITAL_L1)) {
       if (roller_state == "reg") {
         desire_roller_pos = rollers.get_position() - 360 * 2;
         roller_state = "outtake";
@@ -366,8 +376,9 @@ void opcontrol() {
         roller_state = "reg";
         desire_roller_pos = 0;
         pros::Task delay_eoat([] {
+          rollers.move_absolute(rollers.get_position() - 360, 100);
           eoat.move_absolute(EOAT_END + 160, 100);
-          pros::delay(1800);
+          pros::delay(1500);
           eoat.move_absolute(EOAT_END, 100);
         });
       } else {
@@ -474,6 +485,16 @@ void opcontrol() {
         right_motor_group.get_temperature(0) > 53 ||
         right_motor_group.get_temperature(1) > 53) {
       controller.rumble(".");
+    }
+    if (left_motor_group.get_temperature(0) > 49 ||
+        left_motor_group.get_temperature(1) > 49 ||
+        right_motor_group.get_temperature(0) > 49 ||
+        right_motor_group.get_temperature(1) > 49) {
+      controller.print(1, 0, "T:%.0f %.0f %.0f %.0f",
+                       left_motor_group.get_temperature(0),
+                       left_motor_group.get_temperature(1),
+                       right_motor_group.get_temperature(0),
+                       right_motor_group.get_temperature(1));
     }
 
     // delay to save resources
