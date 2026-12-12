@@ -25,19 +25,20 @@ void bprint(int line, const char *fmt, Args... args) {
 // MotorGroup lift({15, -1}, MotorGears::green, MotorUnits::degrees);
 
 Motor lift_l(15, MotorGears::green, MotorUnits::degrees);
-Motor lift_r(-1, MotorGears::green, MotorUnits::degrees);
-Motor rollers(14, MotorGears::green, MotorUnits::degrees);
-Motor eoat(4, MotorGears::green, MotorUnits::degrees);
+Motor lift_r(-10, MotorGears::green, MotorUnits::degrees);
+Motor rollers(9, MotorGears::green, MotorUnits::degrees);
+Motor eoat(1, MotorGears::green, MotorUnits::degrees);
+Motor intake(13, MotorGears::green, MotorUnits::degrees);
 
 // main gears 36 teeth, large is 48, small is 12.
 
 // left motor group
-MotorGroup right_motor_group({-9, -8}, MotorGears::blue);
+MotorGroup right_motor_group({-11, -14}, MotorGears::blue);
 // right motor group
-MotorGroup left_motor_group({16, 17}, MotorGears::blue);
+MotorGroup left_motor_group({18, 17}, MotorGears::blue);
 
-MotorGroup right_odom_motors({-9, -8}, MotorGears::blue);
-MotorGroup left_odom_motors({16, 17}, MotorGears::blue);
+MotorGroup right_odom_motors({-11, -14}, MotorGears::blue);
+MotorGroup left_odom_motors({18, 17}, MotorGears::blue);
 
 // controller
 Controller controller(E_CONTROLLER_MASTER);
@@ -53,7 +54,7 @@ lemlib::Drivetrain
     );
 
 // imu
-// Imu imu(13);
+Imu imu(3);
 
 // tracking wheels built from the blue drive motors
 lemlib::TrackingWheel left_tracking_wheel(&left_odom_motors,
@@ -67,7 +68,7 @@ lemlib::OdomSensors sensors(&left_tracking_wheel,  // vertical tracking wheel 1
                             nullptr, // horizontal tracking wheel 1
                             nullptr, // horizontal tracking wheel 2, set to
                                      // nullptr as we don't have a second one
-                            nullptr  //&imu // inertial sensor
+                            &imu     //&imu // inertial sensor
 );
 
 // lateral PID controller
@@ -204,14 +205,18 @@ void opcontrol() {
   int turn = 0;
   bool lift_pressed = false;
   bool something_pressed = false;
+  bool intaking = false;
+  bool outtaking = false;
+
+  int dt_dir = 1;
 
   while (true) {
     // get left y and right x positions
     int leftY = controller.get_analog(E_CONTROLLER_ANALOG_LEFT_Y);
-    int rightX = controller.get_analog(E_CONTROLLER_ANALOG_RIGHT_X);
+    int rightX = controller.get_analog(E_CONTROLLER_ANALOG_RIGHT_X) * 1.1;
 
     // move
-    throttle = slew(leftY, throttle, 15);
+    throttle = slew(leftY * dt_dir, throttle, 15);
     turn = slew(rightX, turn, 15);
     chassis.arcade(throttle, turn);
 
@@ -344,6 +349,41 @@ void opcontrol() {
       controller.rumble(".");
     }
 
+    // intake
+    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_Y)) {
+      if (intaking) {
+        intaking = false;
+        roller_state = "reg";
+        rollers.move(0);
+        intake.move(0);
+      } else {
+        if (lift_pos < LIFT_BOTTOM + 50 && !eoat_rotated) {
+          intaking = true;
+          roller_state = "intake";
+        } else if (eoat_rotated) {
+          eoat.move_absolute(EOAT_START, 100);
+          eoat_rotated = false;
+          intaking = true;
+          roller_state = "intake";
+        } else {
+          controller.rumble("-");
+        }
+      }
+
+    } else if (controller.get_digital(E_CONTROLLER_DIGITAL_B)) {
+      intake.move(120);
+      rollers.move(-127);
+      outtaking = true;
+    } else if (outtaking) {
+      outtaking = false;
+      intake.move(0);
+      rollers.move(-0);
+    }
+    if (intaking) {
+      intake.move(-120);
+      rollers.move(127);
+    }
+
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_A)) {
       if (matchloading == 0) {
         matchloading = 1;
@@ -365,6 +405,15 @@ void opcontrol() {
           matchloading = 0;
           eoat_rotated = true;
         });
+      }
+    }
+
+    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_UP)) {
+      controller.rumble("-");
+      if (dt_dir == 1) {
+        dt_dir = -1;
+      } else {
+        dt_dir = 1;
       }
     }
 
