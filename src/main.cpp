@@ -217,6 +217,8 @@ void opcontrol() {
   bool outtaking = false;
   bool eoat_down_on_lift_down = false;
 
+  bool lift_homing = false;
+
   int dt_dir = 1;
 
   while (true) {
@@ -338,9 +340,11 @@ void opcontrol() {
           // lift.move(-72);
         }
       } else {
-        lift_l.brake(); // holds position
-        lift_r.brake();
-        // lift.brake();
+        if (!lift_homing) {
+          lift_l.brake(); // holds position
+          lift_r.brake();
+          // lift.brake();
+        }
       }
     }
 
@@ -421,14 +425,20 @@ void opcontrol() {
           roller_state = "intake";
           eoat.move_absolute(EOAT_START, 100);
           eoat_rotated = false;
-        } else if (lift_pos < LIFT_BOTTOM + 50 && !eoat_rotated) {
+        } else if (lift_pos < LIFT_BOTTOM + 5) {
           intaking = true;
+          eoat.move_absolute(EOAT_START, 100);
+          eoat_rotated = false;
           roller_state = "intake";
-        } else if (eoat_rotated) {
+        } else if (lift_pos < LIFT_BOTTOM + 360) {
+          lift_homing = true;
+          lift_l.move_absolute(LIFT_BOTTOM, 95);
+          lift_r.move_absolute(LIFT_BOTTOM, 95);
           eoat.move_absolute(EOAT_START, 100);
           eoat_rotated = false;
           intaking = true;
           roller_state = "intake";
+
         } else {
           controller.rumble("-");
         }
@@ -469,6 +479,12 @@ void opcontrol() {
           matchloading = 0;
           eoat_rotated = true;
         });
+      }
+    }
+
+    if (lift_homing) {
+      if (lift_pos < LIFT_BOTTOM + 5) {
+        lift_homing = false;
       }
     }
 
