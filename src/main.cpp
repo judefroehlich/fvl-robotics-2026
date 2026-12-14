@@ -383,9 +383,14 @@ void opcontrol() {
         desire_roller_pos = 0;
         pros::Task delay_eoat([] {
           rollers.move_absolute(rollers.get_position() - 360, 100);
+          bool was_eoat_rot = eoat_rotated;
           eoat.move_absolute(EOAT_END + 160, 100);
           pros::delay(1500);
-          eoat.move_absolute(EOAT_END, 100);
+          if (was_eoat_rot) {
+            eoat.move_absolute(EOAT_END, 100);
+          } else {
+            eoat.move_absolute(EOAT_START, 100);
+          }
         });
       } else {
 
@@ -421,18 +426,21 @@ void opcontrol() {
         roller_state = "reg";
         rollers.move(0);
         intake.move(0);
+        controller.rumble(".");
       } else {
         if (std::isinf(lift_r.get_position())) {
           intaking = true;
           roller_state = "intake";
           eoat.move_absolute(EOAT_START, 100);
           eoat_rotated = false;
+          controller.rumble(".");
         } else if (lift_pos < LIFT_BOTTOM + 5) {
           intaking = true;
           eoat.move_absolute(EOAT_START, 100);
           eoat_rotated = false;
           roller_state = "intake";
-        } else if (lift_pos < LIFT_BOTTOM + 360) {
+          controller.rumble(".");
+        } else if (lift_pos < (LIFT_TOP - LIFT_BOTTOM) * 0.8) {
           lift_homing = true;
           lift_l.move_absolute(LIFT_BOTTOM, 95);
           lift_r.move_absolute(LIFT_BOTTOM, 95);
@@ -440,7 +448,7 @@ void opcontrol() {
           eoat_rotated = false;
           intaking = true;
           roller_state = "intake";
-
+          controller.rumble(".");
         } else {
           controller.rumble("-");
         }
