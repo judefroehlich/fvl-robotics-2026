@@ -221,6 +221,8 @@ void opcontrol() {
 
   int dt_dir = 1;
 
+  int temp_cooldown = 0;
+
   while (true) {
     // get left y and right x positions
     int leftY = controller.get_analog(E_CONTROLLER_ANALOG_LEFT_Y) * 0.9;
@@ -264,13 +266,13 @@ void opcontrol() {
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_LEFT) &&
         !something_pressed) {
       leftside = true;
-      controller.rumble("-");
+      controller.rumble(".");
       controller.print(0, 0, "Auton: LEFT ");
     }
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_RIGHT) &&
         !something_pressed) {
       leftside = false;
-      controller.rumble("..");
+      controller.rumble(".");
       controller.print(0, 0, "Auton: RIGHT");
     }
     if (any_button_pressed() && !something_pressed) {
@@ -474,7 +476,7 @@ void opcontrol() {
           eoat.move_absolute(EOAT_END, 100);
           pros::delay(200);
           rollers.move(0);
-          controller.rumble("-");
+          controller.rumble(".");
           roller_state = "reg";
           matchloading = 0;
           eoat_rotated = true;
@@ -489,7 +491,7 @@ void opcontrol() {
     }
 
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_UP)) {
-      controller.rumble("-");
+      controller.rumble("..");
       if (dt_dir == 1) {
         dt_dir = -1;
       } else {
@@ -500,7 +502,12 @@ void opcontrol() {
         left_motor_group.get_temperature(1) > 53 ||
         right_motor_group.get_temperature(0) > 53 ||
         right_motor_group.get_temperature(1) > 53) {
-      controller.rumble(".");
+      if (temp_cooldown > 1000) {
+        controller.rumble("-");
+        temp_cooldown = 0;
+      } else {
+        temp_cooldown += 25;
+      }
     }
     if (left_motor_group.get_temperature(0) > 49 ||
         left_motor_group.get_temperature(1) > 49 ||
