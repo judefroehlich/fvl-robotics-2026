@@ -182,7 +182,7 @@ void move_lift(double degrees) {
   float add = 0;
   if (degrees == 0)
     return;
-  lift_speed = slew(degrees, lift_speed, 10);
+  lift_speed = slew(degrees, lift_speed, 25);
   if (degrees > 0) {
     lift_l.move(fmax(5, lift_speed));
     lift_r.move(fmax(5, lift_speed) - add);
@@ -217,6 +217,8 @@ void opcontrol() {
   bool outtaking = false;
   bool eoat_down_on_lift_down = false;
 
+  bool orienting = false;
+
   bool lift_homing = false;
 
   int dt_dir = 1;
@@ -230,10 +232,10 @@ void opcontrol() {
 
     // move
 
-    throttle = slew(leftY * dt_dir, throttle, 40);
+    throttle = slew(leftY * dt_dir, throttle, 30);
     float t = throttle_curve.curve(throttle);
     turn = rightX;
-    float c = steer_curve.curve(turn) * 0.9;
+    float c = steer_curve.curve(turn) * 0.8;
     if (c == 0 && t == 0) {
       left_motor_group.brake();
       right_motor_group.brake();
@@ -322,7 +324,7 @@ void opcontrol() {
         }
 
         // lift.move(125);
-        if (lift_pos > LIFT_TOP - 270 || lift_pos < LIFT_BOTTOM + 270) {
+        if (lift_pos > LIFT_TOP - 180 || lift_pos < LIFT_BOTTOM + 100) {
           // raise lift smoothly
           move_lift(110);
           // lift.move(90);
@@ -472,7 +474,7 @@ void opcontrol() {
       if (matchloading == 0) {
         matchloading = 1;
         roller_state = "matchload";
-        eoat.move_absolute(EOAT_END + 80, 100);
+        eoat.move_absolute(EOAT_END + 140, 100);
         controller.rumble(".");
       } else if (matchloading == 1) {
         matchloading = 2;
