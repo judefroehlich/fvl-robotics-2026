@@ -25,21 +25,20 @@ void bprint(int line, const char *fmt, Args... args) {
 
 // MotorGroup lift({15, -1}, MotorGears::green, MotorUnits::degrees);
 
-Motor lift_l(15, MotorGears::green, MotorUnits::degrees);
+Motor lift_l(2, MotorGears::green, MotorUnits::degrees);
 Motor lift_r(-10, MotorGears::green, MotorUnits::degrees);
-Motor rollers(9, MotorGears::green, MotorUnits::degrees);
-Motor eoat(1, MotorGears::green, MotorUnits::degrees);
-Motor intake(13, MotorGears::green, MotorUnits::degrees);
-
+Motor rollers(6, MotorGears::green, MotorUnits::degrees);
+Motor eoat(7, MotorGears::green, MotorUnits::degrees);
+Motor intake(-3, MotorGears::green, MotorUnits::degrees);
 // main gears 36 teeth, large is 48, small is 12.
 
 // left motor group
-MotorGroup right_motor_group({-11, -14}, MotorGears::blue);
+MotorGroup right_motor_group({-9, -8}, MotorGears::blue);
 // right motor group
-MotorGroup left_motor_group({18, 17}, MotorGears::blue);
+MotorGroup left_motor_group({5, 4}, MotorGears::blue);
 
-MotorGroup right_odom_motors({-11, -14}, MotorGears::blue);
-MotorGroup left_odom_motors({18, 17}, MotorGears::blue);
+MotorGroup right_odom_motors({-9, -8}, MotorGears::blue);
+MotorGroup left_odom_motors({4, 5}, MotorGears::blue);
 
 // controller
 Controller controller(E_CONTROLLER_MASTER);
@@ -55,7 +54,7 @@ lemlib::Drivetrain
     );
 
 // imu
-Imu imu(3);
+Imu imu(15);
 
 // tracking wheels built from the blue drive motors
 lemlib::TrackingWheel left_tracking_wheel(&left_odom_motors,
@@ -205,12 +204,18 @@ void opcontrol() {
   std::string roller_state = "reg";
   std::string eoat_state = "reg";
   float desire_roller_pos = 0;
-  int matchloading = 0;
+  bool matchloading = false;
+  int matchload_state = 0;
   // loop forever
 
   bool lift_rezeroing = false;
   int throttle = 0;
   int turn = 0;
+  int turn_out = 0;
+  float target_heading = 0;
+  bool holding = false;
+  int straight_loops = 0;
+
   bool lift_pressed = false;
   bool something_pressed = false;
   bool intaking = false;
@@ -220,6 +225,8 @@ void opcontrol() {
   bool orienting = false;
 
   bool lift_homing = false;
+
+  bool lift_started_on_outtake = false;
 
   int dt_dir = 1;
 
@@ -235,13 +242,34 @@ void opcontrol() {
     throttle = slew(leftY * dt_dir, throttle, 30);
     float t = throttle_curve.curve(throttle);
     turn = rightX;
-    float c = steer_curve.curve(turn) * 0.8;
-    if (c == 0 && t == 0) {
+    float c = steer_curve.curve(turn) * 0.7;
+    turn_out = slew(c, turn_out, 25);
+    if (turn_out == 0 && t == 0) {
       left_motor_group.brake();
       right_motor_group.brake();
+      holding = false;
+      straight_loops = 0;
     } else {
-      float left = t + c;
-      float right = t - c;
+      if (turn_out == 0 && t != 0) {
+        if (!holding && straight_loops >= 8) {
+          target_heading = imu.get_rotation();
+          holding = true;
+        }
+        straight_loops += 1;
+      } else {
+        holding = false;
+        straight_loops = 0;
+      }
+      float left = t + turn_out;
+      float right = t - turn_out;
+      float turn_error = target_heading - imu.get_rotation();
+      turn_error = fmin(1.0 * turn_error, 20);
+      turn_error = fmax(turn_error, -20);
+
+      if (holding) {
+        left += turn_error;
+        right -= turn_error;
+      }
 
       if (fabsf(left) > 127) {
         if (left > 127) {
@@ -257,10 +285,12 @@ void opcontrol() {
           right = -127;
         }
       }
-      right = right * 600 / 127;
-      left = left * 600 / 127;
-      right_motor_group.move_velocity(right);
-      left_motor_group.move_velocity(left);
+      right_motor_group.move(right);
+      left_motor_group.move(left);
+      // right = right * 600 / 127;
+      // left = left * 600 / 127;
+      // right_motor_group.move_velocity(right);
+      // left_motor_group.move_velocity(left);
     }
 
     // double lift_pos = lift.get_position();
@@ -311,14 +341,25 @@ void opcontrol() {
           lift_pos < LIFT_TOP) {
         if (lift_pos <= LIFT_BOTTOM + 5 && !eoat_rotated) {
           eoat.move_absolute(EOAT_END, 100);
+          pros::Task intake_eoat(
+
+              [&roller_state] {
+                roller_state = "intake";
+                rollers.move(100);
+                pros::delay(1000);
+                roller_state = "reg";
+              });
+
           eoat_rotated = true;
         }
         if (intaking) {
           intaking = false;
           roller_state = "reg";
+          dt_dir = 1;
           rollers.move(0);
           intake.move(0);
         }
+
         if (lift_pos > LIFT_BOTTOM + 400) {
           eoat_down_on_lift_down = true;
         }
@@ -335,12 +376,12 @@ void opcontrol() {
         // R2 down
       } else if (controller.get_digital(E_CONTROLLER_DIGITAL_R2) &&
                  lift_pos > LIFT_BOTTOM) {
-        if (lift_pos < LIFT_BOTTOM + 360 || lift_pos > LIFT_TOP - 360) {
+        if (lift_pos < LIFT_BOTTOM + 250 || lift_pos > LIFT_TOP - 100) {
           // drop lift smoothly
           move_lift(-55);
           // lift.move(-42);
         } else {
-          move_lift(-95);
+          move_lift(-127);
           // lift.move(-72);
         }
       } else {
@@ -381,50 +422,90 @@ void opcontrol() {
     }
     if (roller_state == "outtake") {
       if (rollers.get_position() < desire_roller_pos) {
-        roller_state = "reg";
+        roller_state = "outtake_finish";
         desire_roller_pos = 0;
-        pros::Task delay_eoat([] {
+        pros::Task delay_eoat([&roller_state, &lift_started_on_outtake] {
           rollers.move_absolute(rollers.get_position() - 360, 100);
+
           bool was_eoat_rot = eoat_rotated;
           eoat.move_absolute(EOAT_END + 160, 100);
           pros::delay(1500);
+          roller_state = "reg";
+
           if (was_eoat_rot) {
             eoat.move_absolute(EOAT_END, 100);
           } else {
             eoat.move_absolute(EOAT_START, 100);
           }
-        });
-      } else {
 
+          lift_started_on_outtake = false;
+        });
+
+      } else {
+        if (!lift_started_on_outtake) {
+          lift_started_on_outtake = true;
+          pros::Task move_lift_first([] {
+            int i = 0;
+            while (i < 60) {
+              move_lift(100);
+              i++;
+              pros::delay(10);
+            }
+          });
+        }
         rollers.move(-40);
       }
     }
 
     // end effector, X
-    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_X) &&
-        matchloading != 2) {
-      matchloading = 0;
+    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_X)) {
       rollers.move(0);
       roller_state = "reg";
       eoat_rotated = !eoat_rotated;
-      if (eoat_rotated) {
-        if (intaking) {
-          intaking = false;
-          roller_state = "reg";
-          rollers.move(0);
-          intake.move(0);
+      if (matchloading) {
+        matchloading = false;
+        matchload_state = 0;
+        roller_state = "reg";
+        rollers.move(0);
+        intake.move(0);
+        if (eoat_rotated) {
+          eoat.move_absolute(EOAT_END, 100);
+        } else {
+          eoat.move_absolute(EOAT_START, 100);
         }
-        eoat.move_absolute(EOAT_END, 100);
       } else {
-        eoat.move_absolute(EOAT_START, 100);
+        if (eoat_rotated) {
+          if (intaking) {
+            intaking = false;
+            roller_state = "reg";
+            rollers.move(0);
+            intake.move(0);
+            dt_dir = 1;
+          }
+
+          eoat.move_absolute(EOAT_END, 100);
+          pros::Task intake_eoat(
+
+              [&roller_state] {
+                roller_state = "intake";
+                rollers.move(100);
+                pros::delay(1000);
+                roller_state = "reg";
+              });
+
+        } else {
+          eoat.move_absolute(EOAT_START, 100);
+        }
       }
       controller.rumble(".");
     }
 
     // intake
-    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_Y)) {
+    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_Y) &&
+        !matchloading) {
       if (intaking) {
         intaking = false;
+        dt_dir = 1;
         roller_state = "reg";
         rollers.move(0);
         intake.move(0);
@@ -444,8 +525,8 @@ void opcontrol() {
           controller.rumble(".");
         } else if (lift_pos < (LIFT_TOP - LIFT_BOTTOM) * 0.8) {
           lift_homing = true;
-          lift_l.move_absolute(LIFT_BOTTOM, 95);
-          lift_r.move_absolute(LIFT_BOTTOM, 95);
+          lift_l.move_absolute(LIFT_BOTTOM, 110);
+          lift_r.move_absolute(LIFT_BOTTOM, 110);
           eoat.move_absolute(EOAT_START, 100);
           eoat_rotated = false;
           intaking = true;
@@ -471,16 +552,21 @@ void opcontrol() {
     }
 
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_A)) {
-      if (matchloading == 0) {
-        matchloading = 1;
+      if (matchload_state == 0) {
+        intaking = false;
+        rollers.move(0);
+        intake.move(0);
+        matchloading = true;
+        matchload_state = 1;
         roller_state = "matchload";
         eoat.move_absolute(EOAT_END + 140, 100);
+        eoat_rotated = true;
         controller.rumble(".");
-      } else if (matchloading == 1) {
-        matchloading = 2;
+      } else if (matchload_state == 1) {
+        matchload_state = 2;
         rollers.move(70);
         eoat.move_absolute(EOAT_END - 160, 100);
-        pros::Task delay_eoat([&roller_state, &matchloading] {
+        pros::Task delay_eoat([&roller_state, &matchloading, &matchload_state] {
           pros::delay(1200);
           rollers.move(20);
           eoat.move_absolute(EOAT_END, 100);
@@ -488,11 +574,34 @@ void opcontrol() {
           rollers.move(0);
           controller.rumble(".");
           roller_state = "reg";
-          matchloading = 0;
+          matchloading = false;
+          matchload_state = 0;
           eoat_rotated = true;
         });
       }
     }
+
+    // if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_A)) {
+    //   if (!matchloading) {
+    //     matchloading = true;
+    //     intaking = false;
+    //     roller_state = "matchload";
+    //     eoat.move_absolute(EOAT_START, 100);
+    //     eoat_rotated = true;
+    //     controller.rumble(".");
+    //   } else {
+    //     matchloading = false;
+    //     intake.move(0);
+    //     intake_2.move(-0);
+    //     rollers.move(0);
+    //   }
+    // }
+
+    // if (matchloading) {
+    //   intake.move(30);
+    //   intake_2.move(-127);
+    //   rollers.move(127);
+    // }
 
     if (lift_homing) {
       if (lift_pos < LIFT_BOTTOM + 5) {

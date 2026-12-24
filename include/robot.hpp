@@ -10,6 +10,6 @@ extern pros::Motor eoat;
 const double LIFT_BOTTOM = 10;
 const double LIFT_TOP = 2000;
 const double EOAT_START = 0;
-const double EOAT_END = 90 * 5;
+const double EOAT_END = 90 * 4.9;
 
 void skillsAuton();
