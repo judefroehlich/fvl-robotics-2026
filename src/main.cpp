@@ -177,11 +177,15 @@ int slew(int target, int current, int step) {
 
 int lift_speed = 0;
 
-void move_lift(double degrees) {
+void move_lift(double degrees, bool slewing = true) {
   float add = 0;
   if (degrees == 0)
     return;
-  lift_speed = slew(degrees, lift_speed, 25);
+  if (slewing) {
+    lift_speed = slew(degrees, lift_speed, 25);
+  } else {
+    lift_speed = slew(degrees, lift_speed, 50);
+  }
   if (degrees > 0) {
     lift_l.move(fmax(5, lift_speed));
     lift_r.move(fmax(5, lift_speed) - add);
@@ -227,6 +231,7 @@ void opcontrol() {
   bool lift_homing = false;
 
   bool lift_started_on_outtake = false;
+  bool lift_auto_raising = false;
 
   int dt_dir = 1;
 
@@ -365,7 +370,7 @@ void opcontrol() {
         }
 
         // lift.move(125);
-        if (lift_pos > LIFT_TOP - 180 || lift_pos < LIFT_BOTTOM + 100) {
+        if (lift_pos > LIFT_TOP - 100) {
           // raise lift smoothly
           move_lift(110);
           // lift.move(90);
@@ -376,16 +381,16 @@ void opcontrol() {
         // R2 down
       } else if (controller.get_digital(E_CONTROLLER_DIGITAL_R2) &&
                  lift_pos > LIFT_BOTTOM) {
-        if (lift_pos < LIFT_BOTTOM + 250 || lift_pos > LIFT_TOP - 100) {
+        if (lift_pos < LIFT_BOTTOM + 250) {
           // drop lift smoothly
-          move_lift(-55);
+          move_lift(-85);
           // lift.move(-42);
         } else {
           move_lift(-127);
           // lift.move(-72);
         }
       } else {
-        if (!lift_homing) {
+        if (!lift_homing && !lift_auto_raising) {
           lift_l.brake(); // holds position
           lift_r.brake();
           // lift.brake();
@@ -425,18 +430,18 @@ void opcontrol() {
         roller_state = "outtake_finish";
         desire_roller_pos = 0;
         pros::Task delay_eoat([&roller_state, &lift_started_on_outtake] {
-          rollers.move_absolute(rollers.get_position() - 360, 100);
+          // rollers.move_absolute(rollers.get_position() - 360, 100);
 
           bool was_eoat_rot = eoat_rotated;
-          eoat.move_absolute(EOAT_END + 160, 100);
-          pros::delay(1500);
+          // eoat.move_absolute(EOAT_END + 160, 100);
+          // pros::delay(1000);
           roller_state = "reg";
 
-          if (was_eoat_rot) {
-            eoat.move_absolute(EOAT_END, 100);
-          } else {
-            eoat.move_absolute(EOAT_START, 100);
-          }
+          // if (was_eoat_rot) {
+          //   eoat.move_absolute(EOAT_END, 100);
+          // } else {
+          //   eoat.move_absolute(EOAT_START, 100);
+          // }
 
           lift_started_on_outtake = false;
         });
@@ -444,13 +449,16 @@ void opcontrol() {
       } else {
         if (!lift_started_on_outtake) {
           lift_started_on_outtake = true;
-          pros::Task move_lift_first([] {
+          lift_auto_raising = true;
+          pros::Task move_lift_first([&lift_auto_raising] {
             int i = 0;
-            while (i < 60) {
-              move_lift(100);
+            pros::delay(200);
+            while (i < 35) {
+              move_lift(127, false);
               i++;
               pros::delay(10);
             }
+            lift_auto_raising = false;
           });
         }
         rollers.move(-40);
@@ -525,8 +533,8 @@ void opcontrol() {
           controller.rumble(".");
         } else if (lift_pos < (LIFT_TOP - LIFT_BOTTOM) * 0.8) {
           lift_homing = true;
-          lift_l.move_absolute(LIFT_BOTTOM, 110);
-          lift_r.move_absolute(LIFT_BOTTOM, 110);
+          lift_l.move_absolute(LIFT_BOTTOM, 127);
+          lift_r.move_absolute(LIFT_BOTTOM, 127);
           eoat.move_absolute(EOAT_START, 100);
           eoat_rotated = false;
           intaking = true;
