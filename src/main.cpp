@@ -7,6 +7,8 @@
 #include "robot.hpp"
 #include <cmath>
 #include <cstdio>
+#include <numeric>
+#include <string>
 
 // extern "C" void display_initialize(void);
 // auto keep_display = &display_initialize;
@@ -27,6 +29,8 @@ void bprint(int line, const char *fmt, Args... args) {
 
 Motor lift_l(2, MotorGears::green, MotorUnits::degrees);
 Motor lift_r(-10, MotorGears::green, MotorUnits::degrees);
+Motor lift_m(-17, MotorGears::green, MotorUnits::degrees);
+
 Motor rollers(6, MotorGears::green, MotorUnits::degrees);
 Motor eoat(7, MotorGears::green, MotorUnits::degrees);
 Motor intake(-3, MotorGears::green, MotorUnits::degrees);
@@ -43,6 +47,21 @@ MotorGroup left_odom_motors({4, 5}, MotorGears::blue);
 // controller
 Controller controller(E_CONTROLLER_MASTER);
 
+struct NamedMotor {
+  const char *name;
+  AbstractMotor *motor;
+};
+
+std::vector<NamedMotor> motors = {
+    {"LftL", &lift_l},
+    {"LftM", &lift_m},
+    {"LftR", &lift_r},
+    {"Rlrs", &rollers},
+    {"EOAT", &eoat},
+    {"INTK", &intake},
+    {"R DT", &right_motor_group},
+    {"L DT", &left_motor_group},
+};
 // drivetrain settings
 lemlib::Drivetrain
     drivetrain(&left_motor_group,          // left motor group
@@ -116,6 +135,9 @@ lemlib::Chassis chassis(drivetrain, lateral_controller, angular_controller,
                         sensors, &throttle_curve, &steer_curve);
 
 // initialize function. Runs on program startup
+
+int loop = 0;
+
 void initialize() {
   bprint(5, "version 3");
   printf("On\n");
@@ -126,12 +148,14 @@ void initialize() {
   // zero everything (lift MUST be all the way down when the program starts)
   lift_l.tare_position();
   lift_r.tare_position();
+  lift_m.tare_position();
   // lift.tare_position_all();
   eoat.tare_position();
 
   // hold down motors!!
   lift_l.set_brake_mode_all(MotorBrake::brake);
   lift_r.set_brake_mode_all(MotorBrake::brake);
+  lift_m.set_brake_mode_all(MotorBrake::brake);
   // lift.set_brake_mode_all(MotorBrake::brake);
   rollers.set_brake_mode(MotorBrake::brake);
   eoat.set_brake_mode(MotorBrake::hold);
@@ -189,9 +213,11 @@ void move_lift(double degrees, bool slewing = true) {
   if (degrees > 0) {
     lift_l.move(fmax(5, lift_speed));
     lift_r.move(fmax(5, lift_speed) - add);
+    lift_m.move(fmax(5, lift_speed) - add);
   } else {
     lift_l.move(fmin(-5, lift_speed));
     lift_r.move(fmin(-5, lift_speed) + add);
+    lift_m.move(fmin(-5, lift_speed) + add);
   }
 }
 
@@ -236,6 +262,8 @@ void opcontrol() {
   int dt_dir = 1;
 
   int temp_cooldown = 0;
+
+  bool controller_override = false;
 
   while (true) {
     // get left y and right x positions
@@ -327,6 +355,7 @@ void opcontrol() {
         // lift.tare_position_all();
         lift_l.tare_position();
         lift_r.tare_position();
+        lift_m.tare_position();
         lift_pos = 0;
         lift_rezeroing = false;
       }
@@ -393,6 +422,7 @@ void opcontrol() {
         if (!lift_homing && !lift_auto_raising) {
           lift_l.brake(); // holds position
           lift_r.brake();
+          lift_m.brake();
           // lift.brake();
         }
       }
@@ -535,6 +565,7 @@ void opcontrol() {
           lift_homing = true;
           lift_l.move_absolute(LIFT_BOTTOM, 127);
           lift_r.move_absolute(LIFT_BOTTOM, 127);
+          lift_m.move_absolute(LIFT_BOTTOM, 127);
           eoat.move_absolute(EOAT_START, 100);
           eoat_rotated = false;
           intaking = true;
@@ -640,14 +671,44 @@ void opcontrol() {
         left_motor_group.get_temperature(1) > 49 ||
         right_motor_group.get_temperature(0) > 49 ||
         right_motor_group.get_temperature(1) > 49) {
+      controller_override = true;
       controller.print(1, 0, "T:%.0f %.0f %.0f %.0f",
                        left_motor_group.get_temperature(0),
                        left_motor_group.get_temperature(1),
                        right_motor_group.get_temperature(0),
                        right_motor_group.get_temperature(1));
+    } else {
+      controller_override = false;
+    }
+
+    if (!controller_override && loop % 10 == 0) {
+      double max_temp = 0.0;
+      std::string name = "";
+      for (auto &motor : motors) {
+        auto temps = motor.motor->get_temperature_all();
+        double avg_temp =
+            std::reduce(temps.begin(), temps.end(), 0.0) / temps.size();
+        if (avg_temp > max_temp) {
+          max_temp = avg_temp;
+          name = motor.name;
+        }
+      }
+
+      std::string lift_text = lift_pos < LIFT_BOTTOM + 5 ? "LDN" : "LUP";
+      if (intaking) {
+        lift_text += " INTK";
+      }
+      char line[16];
+      snprintf(line, sizeof(line), "%s:%.0f %s", name.c_str(), max_temp,
+               lift_text.c_str());
+      controller.print(1, 0, "%-15s", line);
     }
 
     // delay to save resources
+    loop++;
+    if (loop > 1000) {
+      loop = 0;
+    }
     delay(25);
   }
 }
