@@ -459,25 +459,28 @@ void opcontrol() {
       if (rollers.get_position() < desire_roller_pos) {
         roller_state = "outtake_finish";
         desire_roller_pos = 0;
-        pros::Task delay_eoat([&roller_state, &lift_started_on_outtake] {
-          // rollers.move_absolute(rollers.get_position() - 360, 100);
+        pros::Task delay_eoat(
+            [&roller_state, &lift_started_on_outtake, &lift_pos] {
+              if (lift_pos >= LIFT_TOP - 150) {
+                roller_state = "outtake_eoat_move";
+                rollers.move_absolute(rollers.get_position() - 360, 100);
 
-          bool was_eoat_rot = eoat_rotated;
-          // eoat.move_absolute(EOAT_END + 160, 100);
-          // pros::delay(1000);
-          roller_state = "reg";
+                bool was_eoat_rot = eoat_rotated;
+                eoat.move_absolute(EOAT_END + 200, 100);
+                pros::delay(1000);
 
-          // if (was_eoat_rot) {
-          //   eoat.move_absolute(EOAT_END, 100);
-          // } else {
-          //   eoat.move_absolute(EOAT_START, 100);
-          // }
-
-          lift_started_on_outtake = false;
-        });
+                if (was_eoat_rot) {
+                  eoat.move_absolute(EOAT_END, 100);
+                } else {
+                  eoat.move_absolute(EOAT_START, 100);
+                }
+              }
+              roller_state = "reg";
+              lift_started_on_outtake = false;
+            });
 
       } else {
-        if (!lift_started_on_outtake) {
+        if (!lift_started_on_outtake && roller_state == "outtake_finish") {
           lift_started_on_outtake = true;
           lift_auto_raising = true;
           pros::Task move_lift_first([&lift_auto_raising] {
@@ -491,7 +494,9 @@ void opcontrol() {
             lift_auto_raising = false;
           });
         }
-        rollers.move(-40);
+        if (roller_state == "outtake_finish") {
+          rollers.move(-40);
+        }
       }
     }
 
