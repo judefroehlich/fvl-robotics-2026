@@ -1,4 +1,5 @@
 #include "main.h"
+#include "auton_helpers.hpp"
 #include "lemlib/api.hpp"
 #include "lemlib/chassis/trackingWheel.hpp"
 #include "pros/abstract_motor.hpp"
@@ -15,7 +16,6 @@
 
 using namespace pros;
 
-bool leftside = true;
 bool eoat_rotated = false; // eoat down
 
 // Prints to the brain screen like printf, but with a line number first.
@@ -94,7 +94,7 @@ lemlib::OdomSensors sensors(&left_tracking_wheel,  // vertical tracking wheel 1
 lemlib::ControllerSettings
     lateral_controller(6,   // proportional gain (kP)
                        0,   // integral gain (kI)
-                       3,   // derivative gain (kD)
+                       12,  // derivative gain (kD)
                        3,   // anti windup
                        1,   // small error range, in inches
                        100, // small error range timeout, in milliseconds
@@ -104,17 +104,16 @@ lemlib::ControllerSettings
     );
 
 // angular PID controller
-lemlib::ControllerSettings
-    angular_controller(2,   // proportional gain (kP)
-                       0,   // integral gain (kI)
-                       10,  // derivative gain (kD)
-                       3,   // anti windup
-                       1,   // small error range, in degrees
-                       100, // small error range timeout, in milliseconds
-                       3,   // large error range, in degrees
-                       500, // large error range timeout, in milliseconds
-                       0    // maximum acceleration (slew)
-    );
+lemlib::ControllerSettings angular_controller(3,   // kP
+                                              0,   // kI
+                                              28,  // kD
+                                              3,   // anti windup
+                                              1.5, // small error range
+                                              100, // small error timeout
+                                              3,   // large error range
+                                              500, // large error timeout
+                                              0    // slew
+);
 
 // input curve for throttle input during driver control
 lemlib::ExpoDriveCurve
@@ -247,7 +246,6 @@ void opcontrol() {
   int straight_loops = 0;
 
   bool lift_pressed = false;
-  bool something_pressed = false;
   bool intaking = false;
   bool outtaking = false;
   bool eoat_down_on_lift_down = false;
@@ -264,6 +262,8 @@ void opcontrol() {
   int temp_cooldown = 0;
 
   bool controller_override = false;
+
+  bool toggling = false;
 
   while (true) {
     // get left y and right x positions
@@ -328,21 +328,6 @@ void opcontrol() {
 
     // double lift_pos = lift.get_position();
     double lift_pos = (lift_l.get_position() + lift_r.get_position()) / 2;
-    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_LEFT) &&
-        !something_pressed) {
-      leftside = true;
-      controller.rumble(".");
-      controller.print(0, 0, "Auton: LEFT ");
-    }
-    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_RIGHT) &&
-        !something_pressed) {
-      leftside = false;
-      controller.rumble(".");
-      controller.print(0, 0, "Auton: RIGHT");
-    }
-    if (any_button_pressed() && !something_pressed) {
-      something_pressed = true;
-    }
 
     // down arrow, emergency re-zero
     if (controller.get_digital(E_CONTROLLER_DIGITAL_DOWN)) {
@@ -373,6 +358,11 @@ void opcontrol() {
       // R1 up
       if (controller.get_digital(E_CONTROLLER_DIGITAL_R1) &&
           lift_pos < LIFT_TOP) {
+        if (toggling) {
+          rollers.move(0);
+          eoat.move_absolute(EOAT_END, 100);
+          toggling = false;
+        }
         if (lift_pos <= LIFT_BOTTOM + 5 && !eoat_rotated) {
           eoat.move_absolute(EOAT_END, 100);
           pros::Task intake_eoat(
@@ -410,6 +400,11 @@ void opcontrol() {
         // R2 down
       } else if (controller.get_digital(E_CONTROLLER_DIGITAL_R2) &&
                  lift_pos > LIFT_BOTTOM) {
+        if (toggling) {
+          rollers.move(0);
+          eoat.move_absolute(EOAT_END, 100);
+          toggling = false;
+        }
         if (lift_pos < LIFT_BOTTOM + 250) {
           // drop lift smoothly
           move_lift(-85);
@@ -460,7 +455,7 @@ void opcontrol() {
         roller_state = "outtake_finish";
         desire_roller_pos = 0;
         pros::Task delay_eoat(
-            [&roller_state, &lift_started_on_outtake, &lift_pos] {
+            [&roller_state, &lift_started_on_outtake, lift_pos] {
               if (lift_pos >= LIFT_TOP - 150) {
                 roller_state = "outtake_eoat_move";
                 rollers.move_absolute(rollers.get_position() - 360, 100);
@@ -480,7 +475,7 @@ void opcontrol() {
             });
 
       } else {
-        if (!lift_started_on_outtake && roller_state == "outtake_finish") {
+        if (!lift_started_on_outtake && lift_pos < LIFT_TOP - 150) {
           lift_started_on_outtake = true;
           lift_auto_raising = true;
           pros::Task move_lift_first([&lift_auto_raising] {
@@ -494,14 +489,13 @@ void opcontrol() {
             lift_auto_raising = false;
           });
         }
-        if (roller_state == "outtake_finish") {
-          rollers.move(-40);
-        }
+        rollers.move(-40);
       }
     }
 
     // end effector, X
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_X)) {
+      toggling = false;
       rollers.move(0);
       roller_state = "reg";
       eoat_rotated = !eoat_rotated;
@@ -546,6 +540,10 @@ void opcontrol() {
     // intake
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_Y) &&
         !matchloading) {
+      if (toggling) {
+        rollers.move(0);
+        toggling = false;
+      }
       if (intaking) {
         intaking = false;
         dt_dir = 1;
@@ -596,6 +594,11 @@ void opcontrol() {
     }
 
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_A)) {
+      if (toggling) {
+        rollers.move(0);
+        eoat.move_absolute(EOAT_END, 100);
+        toggling = false;
+      }
       if (matchload_state == 0) {
         intaking = false;
         rollers.move(0);
@@ -661,6 +664,34 @@ void opcontrol() {
         dt_dir = 1;
       }
     }
+
+    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_RIGHT)) {
+      if (toggling) {
+        toggling = false;
+        eoat.move_absolute(EOAT_END, 100);
+      } else {
+        toggling = true;
+        lift_auto_raising = true;
+        eoat.move_absolute(EOAT_END + 150, 100);
+        lift_l.move_absolute(125, 100);
+        lift_r.move_absolute(125, 100);
+        lift_m.move_absolute(125, 100);
+
+        pros::Task delay_auto_raise([&lift_auto_raising] {
+          int waited = 0;
+          while (std::abs(lift_l.get_position() - 600) > 10 && waited < 3000) {
+            pros::delay(10);
+            waited += 10;
+          }
+          lift_auto_raising = false;
+        });
+      }
+      eoat_rotated = true;
+    }
+    if (toggling) {
+      rollers.move(-127);
+    }
+
     if (left_motor_group.get_temperature(0) > 53 ||
         left_motor_group.get_temperature(1) > 53 ||
         right_motor_group.get_temperature(0) > 53 ||
@@ -718,40 +749,89 @@ void opcontrol() {
   }
 }
 
+// tuning angular
+// void autonomous() {
+//   chassis.setPose(0, 0, 0);
+//   chassis.turnToHeading(90, 5000);
+//   chassis.waitUntilDone();
+// }
+
+// tuning lateral
+// void autonomous() {
+//   chassis.setPose(0, 0, 0);
+//   chassis.moveToPoint(0, 24, 5000, {.maxSpeed = 60});
+//   chassis.waitUntilDone();
+//   pros::delay(1000);
+//   chassis.moveToPoint(0, 0, 5000, {.forwards = false, .maxSpeed = 60});
+//   chassis.waitUntilDone();
+// }
+
+// testing boomerang
+// void autonomous() {
+//   chassis.setPose(0, 0, 0);
+//   drive_chassis_to_goal(1);
+//   chassis.waitUntilDone();
+//   pros::delay(1000);
+//   drive_chassis_back(1);
+//   chassis.waitUntilDone();
+// }
+
 void autonomous() {
-
-  // lift.move(95);
   chassis.setPose(0, 0, 0);
-  pros::delay(400);
+  int side = 1; // something with distance sensors
+
+  // first preload pin
+
   eoat.move_absolute(EOAT_END, 100);
-  eoat_rotated = true;
-  chassis.moveToPoint(0, 18, 2000, {.maxSpeed = 60});
+  drive_chassis_to_goal(side);
   chassis.waitUntilDone();
-  // lift.move(0);
-  if (leftside) {
-    chassis.turnToHeading(-90, 1500, {.maxSpeed = 60});
-    chassis.waitUntilDone();
-    chassis.moveToPoint(30, 18, 2000, {.maxSpeed = 60});
-    chassis.waitUntilDone();
-  } else {
-    chassis.turnToHeading(90, 1500, {.maxSpeed = 60});
-    chassis.waitUntilDone();
-    chassis.moveToPoint(-30, 18, 2000, {.maxSpeed = 60});
-    chassis.waitUntilDone();
-  }
+  move_motor_and_wait(rollers, rollers.get_position() - 360, 100);
+  pros::Task delay_eoat([] {
+    pros::delay(200);
+    eoat.move_absolute(EOAT_START, 100);
+  });
+  drive_chassis_back(side);
+  chassis.waitUntilDone();
 
-  rollers.move(-30);
-  pros::delay(1000);
-  rollers.move(0);
-  move_lift(360);
-  pros::delay(400);
+  // second pinnacle
 
-  if (leftside) {
-    chassis.moveToPoint(15, 18, 2000);
-    chassis.waitUntilDone();
-  } else {
-    chassis.moveToPoint(15, 18, 2000);
-    chassis.waitUntilDone();
-  }
-  move_lift(-360);
+  move_motors_and_wait_s(intake, rollers, 2.5, -127, 100);
+  move_lift_to_simple(800);
+  rollers.move_absolute(rollers.get_position() + 360, 100);
+  eoat.move_absolute(EOAT_END, 100);
+  drive_chassis_to_goal(side);
+  chassis.waitUntilDone();
+  pros::Task delay_lift([] {
+    pros::delay(200);
+    move_lift_to_simple(1100);
+  });
+  move_motor_and_wait(rollers, rollers.get_position() - 360, 100);
+  pros::Task delay_all([] {
+    pros::delay(500);
+    move_lift_to_simple(0);
+    eoat.move_absolute(EOAT_START, 100);
+  });
+  drive_chassis_back(side);
+  chassis.waitUntilDone();
+
+  // third pinnacle
+
+  move_motors_and_wait_s(intake, rollers, 2.5, -127, 100);
+  move_lift_to_simple(1500);
+  rollers.move_absolute(rollers.get_position() + 360, 100);
+  eoat.move_absolute(EOAT_END, 100);
+  drive_chassis_to_goal(side);
+  chassis.waitUntilDone();
+  pros::Task delay_lift2([] {
+    pros::delay(200);
+    move_lift_to_simple(1800);
+  });
+  move_motor_and_wait(rollers, rollers.get_position() - 360, 100);
+  pros::Task delay_all2([] {
+    pros::delay(500);
+    move_lift_to_simple(0);
+    eoat.move_absolute(EOAT_START, 100);
+  });
+  drive_chassis_back(side);
+  chassis.waitUntilDone();
 }
