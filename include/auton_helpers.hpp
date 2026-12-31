@@ -7,7 +7,7 @@ extern lemlib::Chassis chassis; // lives in main.cpp
 extern pros::Motor lift_l;
 extern pros::Motor lift_r;
 extern pros::Motor lift_m;
-constexpr double WALL_Y = -1.5; // Y when backed flat against the wall
+constexpr double WALL_Y = -2.5; // Y when backed flat against the wall
 
 void drive_chassis_to_goal(int side);
 void drive_chassis_back(int side);

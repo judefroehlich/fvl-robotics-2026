@@ -4,16 +4,16 @@
 using namespace pros;
 
 void drive_chassis_to_goal(int side) {
-  chassis.moveToPose(30 * side, 18, 90 * side, 3000,
+  chassis.moveToPose(48 * side, 24, 90 * side, 3000,
                      {.lead = 0.8, .maxSpeed = 90});
 }
 void drive_chassis_back(int side) {
   chassis.moveToPose(0, 0, 0, 3000,
-                     {.forwards = false, .lead = 0.6, .maxSpeed = 90});
+                     {.forwards = false, .lead = 0.6, .maxSpeed = 80});
   chassis.waitUntilDone();
 
   // push into the wall
-  chassis.moveToPoint(0, -5, 1000, {.forwards = false, .maxSpeed = 80});
+  chassis.moveToPoint(0, -10, 1000, {.forwards = false, .maxSpeed = 80});
   chassis.waitUntilDone();
 
   // squared up on the wall, so fix the odom

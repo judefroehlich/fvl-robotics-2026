@@ -178,6 +178,8 @@ void initialize() {
              left_motor_group.get_temperature(1),
              right_motor_group.get_temperature(0),
              right_motor_group.get_temperature(1));
+      bprint(8, "INTK: %d RLR: %d mA", (int)intake.get_current_draw(),
+             (int)rollers.get_current_draw());
       // bprint(3, "L: %6.0f R: %6.0f", lift.get_position(0),
       //        lift.get_position(1));
       // bprint(6, "Temp L: %3.0f R: %3.0f", lift.get_temperature(0),
@@ -200,6 +202,8 @@ int slew(int target, int current, int step) {
 
 int lift_speed = 0;
 
+bool intaking = false;
+
 void move_lift(double degrees, bool slewing = true) {
   float add = 0;
   if (degrees == 0)
@@ -218,6 +222,11 @@ void move_lift(double degrees, bool slewing = true) {
     lift_r.move(fmin(-5, lift_speed) + add);
     lift_m.move(fmin(-5, lift_speed) + add);
   }
+}
+
+bool is_slow(Motor &motor, float power, float max_rpm) {
+  float expected = std::abs(power) / 127 * max_rpm;
+  return std::abs(motor.get_actual_velocity()) < expected * 0.9;
 }
 
 bool any_button_pressed() {
@@ -246,7 +255,7 @@ void opcontrol() {
   int straight_loops = 0;
 
   bool lift_pressed = false;
-  bool intaking = false;
+
   bool outtaking = false;
   bool eoat_down_on_lift_down = false;
 
@@ -264,6 +273,10 @@ void opcontrol() {
   bool controller_override = false;
 
   bool toggling = false;
+
+  int slow_loops = 0;
+
+  bool eoat_max = false;
 
   while (true) {
     // get left y and right x positions
@@ -496,6 +509,7 @@ void opcontrol() {
     // end effector, X
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_X)) {
       toggling = false;
+      eoat_max = false;
       rollers.move(0);
       roller_state = "reg";
       eoat_rotated = !eoat_rotated;
@@ -540,6 +554,7 @@ void opcontrol() {
     // intake
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_Y) &&
         !matchloading) {
+      eoat_max = false;
       if (toggling) {
         rollers.move(0);
         toggling = false;
@@ -552,6 +567,7 @@ void opcontrol() {
         intake.move(0);
         controller.rumble(".");
       } else {
+        slow_loops = 0;
         if (std::isinf(lift_r.get_position())) {
           intaking = true;
           roller_state = "intake";
@@ -591,9 +607,35 @@ void opcontrol() {
     if (intaking) {
       intake.move(-120);
       rollers.move(127);
+
+      if ((rollers.get_current_draw() > 2500 ||
+           intake.get_current_draw() > 1200)) {
+        slow_loops++;
+      }
+      if (slow_loops > 5 && (rollers.get_current_draw() > 2500 ||
+                             intake.get_current_draw() > 1200)) {
+        intaking = false;
+        roller_state = "reg";
+
+        rollers.move(0);
+        intake.move(0);
+        dt_dir = 1;
+
+        eoat.move_absolute(EOAT_END, 100);
+        eoat_rotated = true;
+        pros::Task intake_eoat(
+
+            [&roller_state] {
+              roller_state = "intake";
+              rollers.move(100);
+              pros::delay(1000);
+              roller_state = "reg";
+            });
+      }
     }
 
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_A)) {
+      eoat_max = false;
       if (toggling) {
         rollers.move(0);
         eoat.move_absolute(EOAT_END, 100);
@@ -666,6 +708,7 @@ void opcontrol() {
     }
 
     if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_RIGHT)) {
+      eoat_max = false;
       if (toggling) {
         toggling = false;
         eoat.move_absolute(EOAT_END, 100);
@@ -688,8 +731,33 @@ void opcontrol() {
       }
       eoat_rotated = true;
     }
+
     if (toggling) {
       rollers.move(-127);
+    }
+
+    if (controller.get_digital_new_press(E_CONTROLLER_DIGITAL_LEFT)) {
+      if (!eoat_max) {
+        eoat_max = true;
+        eoat_rotated = false;
+        pros::Task intake_eoat([&roller_state] {
+          roller_state = "intake";
+          rollers.move(100);
+          pros::delay(300);
+          roller_state = "reg";
+        });
+        eoat.move_absolute(EOAT_END + 250, 127);
+      } else {
+        eoat_max = false;
+        eoat_rotated = true;
+        pros::Task intake_eoat([&roller_state] {
+          roller_state = "intake";
+          rollers.move(100);
+          pros::delay(300);
+          roller_state = "reg";
+        });
+        eoat.move_absolute(EOAT_END, 127);
+      }
     }
 
     if (left_motor_group.get_temperature(0) > 53 ||
@@ -769,11 +837,14 @@ void opcontrol() {
 // testing boomerang
 // void autonomous() {
 //   chassis.setPose(0, 0, 0);
-//   drive_chassis_to_goal(1);
-//   chassis.waitUntilDone();
-//   pros::delay(1000);
-//   drive_chassis_back(1);
-//   chassis.waitUntilDone();
+//   for (int i = 0; i < 3; i++) {
+//     drive_chassis_to_goal(1);
+//     chassis.waitUntilDone();
+//     pros::delay(1000);
+//     drive_chassis_back(1);
+//     chassis.waitUntilDone();
+//     pros::delay(1000);
+//   }
 // }
 
 void autonomous() {
@@ -785,20 +856,31 @@ void autonomous() {
   eoat.move_absolute(EOAT_END, 100);
   drive_chassis_to_goal(side);
   chassis.waitUntilDone();
+  pros::Task delay_lift1([] {
+    pros::delay(200);
+    move_lift_to_simple(300);
+  });
   move_motor_and_wait(rollers, rollers.get_position() - 360, 100);
   pros::Task delay_eoat([] {
-    pros::delay(200);
+    pros::delay(800);
     eoat.move_absolute(EOAT_START, 100);
+    move_lift_to_simple(0);
   });
+
   drive_chassis_back(side);
   chassis.waitUntilDone();
 
   // second pinnacle
 
-  move_motors_and_wait_s(intake, rollers, 2.5, -127, 100);
-  move_lift_to_simple(800);
-  rollers.move_absolute(rollers.get_position() + 360, 100);
-  eoat.move_absolute(EOAT_END, 100);
+  move_motors_and_wait_s(intake, rollers, 2, -127, 100);
+  pros::Task delay_stuff([] {
+    pros::delay(500);
+    move_lift_to_simple(800);
+    rollers.move_absolute(rollers.get_position() + 360, 100);
+    eoat.move_absolute(EOAT_END, 100);
+  });
+  intake.move_absolute(intake.get_position() - 1000, 127);
+  rollers.move_absolute(intake.get_position() + 1200, 100);
   drive_chassis_to_goal(side);
   chassis.waitUntilDone();
   pros::Task delay_lift([] {
@@ -811,27 +893,28 @@ void autonomous() {
     move_lift_to_simple(0);
     eoat.move_absolute(EOAT_START, 100);
   });
+  intaking = true;
   drive_chassis_back(side);
   chassis.waitUntilDone();
 
-  // third pinnacle
+  // third pinnacle (for later)
 
-  move_motors_and_wait_s(intake, rollers, 2.5, -127, 100);
-  move_lift_to_simple(1500);
-  rollers.move_absolute(rollers.get_position() + 360, 100);
-  eoat.move_absolute(EOAT_END, 100);
-  drive_chassis_to_goal(side);
-  chassis.waitUntilDone();
-  pros::Task delay_lift2([] {
-    pros::delay(200);
-    move_lift_to_simple(1800);
-  });
-  move_motor_and_wait(rollers, rollers.get_position() - 360, 100);
-  pros::Task delay_all2([] {
-    pros::delay(500);
-    move_lift_to_simple(0);
-    eoat.move_absolute(EOAT_START, 100);
-  });
-  drive_chassis_back(side);
-  chassis.waitUntilDone();
+  // move_motors_and_wait_s(intake, rollers, 2, -127, 100);
+  // move_lift_to_simple(1500);
+  // rollers.move_absolute(rollers.get_position() + 360, 100);
+  // eoat.move_absolute(EOAT_END, 100);
+  // drive_chassis_to_goal(side);
+  // chassis.waitUntilDone();
+  // pros::Task delay_lift2([] {
+  //   pros::delay(200);
+  //   move_lift_to_simple(1800);
+  // });
+  // move_motor_and_wait(rollers, rollers.get_position() - 360, 100);
+  // pros::Task delay_all2([] {
+  //   pros::delay(500);
+  //   move_lift_to_simple(0);
+  //   eoat.move_absolute(EOAT_START, 100);
+  // });
+  // drive_chassis_back(side);
+  // chassis.waitUntilDone();
 }
